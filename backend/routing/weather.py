@@ -1,0 +1,173 @@
+"""Hourly forecast client (Open-Meteo, no API key).
+
+* Wind: ``wind_speed_10m`` in mph (sustained speed, not gusts).
+* Rain: ``rain`` mm over the preceding hour -> in/hr.
+* Snow: ``snowfall`` cm of fresh snow over the preceding hour -> in/hr.
+
+Locations are rounded to 0.01 deg (~0.7 mi, finer than the model grid) so nearby
+requests share cache entries. Values between forecast hours are linearly
+interpolated, which keeps ETA-based sampling continuous instead of stair-stepped.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+import requests
+from django.conf import settings
+from django.core.cache import cache
+
+logger = logging.getLogger(__name__)
+
+MM_PER_INCH = 25.4
+CM_PER_INCH = 2.54
+BATCH_SIZE = 100
+FORECAST_CACHE_SECONDS = 20 * 60
+MAX_FORECAST_DAYS_AHEAD = 15  # Open-Meteo serves today + 15 days
+MAX_PAST_DAYS = 2
+
+PointKey = tuple[float, float]
+
+
+class WeatherError(Exception):
+    """Weather provider unavailable or returned unusable data."""
+
+
+def point_key(lat: float, lon: float) -> PointKey:
+    return (round(lat, 2), round(lon, 2))
+
+
+@dataclass
+class HourlySeries:
+    start_ts: int  # unix seconds of first hourly value (on the hour, UTC)
+    wind_mph: list[float]
+    rain_in_hr: list[float]
+    snow_in_hr: list[float]
+
+    @property
+    def end_ts(self) -> int:
+        return self.start_ts + 3600 * (len(self.wind_mph) - 1)
+
+    def index_for(self, ts: float) -> tuple[int, float, bool]:
+        """(lower index, fraction toward the next hour, clamped?) for a unix time."""
+        n = len(self.wind_mph)
+        pos = (ts - self.start_ts) / 3600.0
+        if pos <= 0:
+            return 0, 0.0, pos < -1e-6
+        if pos >= n - 1:
+            return n - 1, 0.0, pos > n - 1 + 1e-6
+        i = int(pos)
+        return i, pos - i, False
+
+    def at(self, ts: float) -> tuple[float, float, float, bool]:
+        """Interpolated (wind mph, rain in/hr, snow in/hr, clamped) at unix time ``ts``."""
+        i, frac, clamped = self.index_for(ts)
+        j = min(i + 1, len(self.wind_mph) - 1)
+
+        def lerp(arr: list[float]) -> float:
+            return arr[i] + (arr[j] - arr[i]) * frac
+
+        return lerp(self.wind_mph), lerp(self.rain_in_hr), lerp(self.snow_in_hr), clamped
+
+
+def forecast_window_ok(start: datetime, end: datetime, now: datetime | None = None) -> str | None:
+    """Return an error message if the requested window is outside what we can fetch."""
+    now = now or datetime.now(timezone.utc)
+    if start.date() < (now - timedelta(days=MAX_PAST_DAYS)).date():
+        return f"Departure is too far in the past (limit {MAX_PAST_DAYS} days)."
+    if start.date() > (now + timedelta(days=MAX_FORECAST_DAYS_AHEAD)).date():
+        return f"Departure is beyond the {MAX_FORECAST_DAYS_AHEAD}-day forecast horizon."
+    return None
+
+
+def _clamp_end(end: datetime, now: datetime) -> datetime:
+    limit = (now + timedelta(days=MAX_FORECAST_DAYS_AHEAD)).replace(hour=23, minute=0, second=0, microsecond=0)
+    return min(end, limit)
+
+
+def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list[HourlySeries]:
+    params = {
+        "latitude": ",".join(f"{lat:.2f}" for lat, _ in keys),
+        "longitude": ",".join(f"{lon:.2f}" for _, lon in keys),
+        "hourly": "wind_speed_10m,rain,snowfall",
+        "wind_speed_unit": "mph",
+        "timezone": "GMT",
+        "timeformat": "unixtime",
+        "start_date": start_date,
+        "end_date": end_date,
+    }
+    last_err = "unknown error"
+    for attempt in range(4):
+        try:
+            resp = requests.get(
+                settings.OPEN_METEO_URL,
+                params=params,
+                headers={"User-Agent": settings.UPSTREAM_USER_AGENT},
+                timeout=settings.UPSTREAM_TIMEOUT_S,
+            )
+        except requests.RequestException as exc:
+            last_err = str(exc)
+        else:
+            if resp.status_code == 200:
+                payload = resp.json()
+                items = payload if isinstance(payload, list) else [payload]
+                if len(items) != len(keys):
+                    raise WeatherError("Weather provider returned an unexpected number of locations.")
+                return [_parse_location(item) for item in items]
+            last_err = f"HTTP {resp.status_code}"
+            if resp.status_code not in (429, 500, 502, 503, 504):
+                try:
+                    last_err += f": {resp.json().get('reason', '')}"
+                except ValueError:
+                    pass
+                break
+        time.sleep(0.8 * (2**attempt))
+    raise WeatherError(f"Weather service unavailable ({last_err}).")
+
+
+def _parse_location(item: dict) -> HourlySeries:
+    hourly = item.get("hourly") or {}
+    times = hourly.get("time") or []
+    if not times:
+        raise WeatherError("Weather provider returned no hourly data.")
+
+    def clean(values: list, convert) -> list[float]:
+        return [convert(v) if v is not None else 0.0 for v in values]
+
+    return HourlySeries(
+        start_ts=int(times[0]),
+        wind_mph=clean(hourly["wind_speed_10m"], float),
+        rain_in_hr=clean(hourly["rain"], lambda v: v / MM_PER_INCH),
+        snow_in_hr=clean(hourly["snowfall"], lambda v: v / CM_PER_INCH),
+    )
+
+
+def fetch_series(
+    points: list[tuple[float, float]], start: datetime, end: datetime
+) -> dict[PointKey, HourlySeries]:
+    """Hourly series for every distinct (rounded) point covering ``start``..``end`` (UTC)."""
+    now = datetime.now(timezone.utc)
+    end = _clamp_end(end, now)
+    start_date, end_date = start.astimezone(timezone.utc).date().isoformat(), end.astimezone(timezone.utc).date().isoformat()
+    keys = list(dict.fromkeys(point_key(lat, lon) for lat, lon in points))
+
+    result: dict[PointKey, HourlySeries] = {}
+    missing: list[PointKey] = []
+    for key in keys:
+        hit = cache.get(f"wx:{key[0]}:{key[1]}:{start_date}:{end_date}")
+        if hit is not None:
+            result[key] = hit
+        else:
+            missing.append(key)
+
+    batches = [missing[i : i + BATCH_SIZE] for i in range(0, len(missing), BATCH_SIZE)]
+    if batches:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for batch, series_list in zip(batches, pool.map(lambda b: _request_batch(b, start_date, end_date), batches)):
+                for key, series in zip(batch, series_list):
+                    result[key] = series
+                    cache.set(f"wx:{key[0]}:{key[1]}:{start_date}:{end_date}", series, FORECAST_CACHE_SECONDS)
+    return result
