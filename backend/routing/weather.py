@@ -71,6 +71,7 @@ class HourlySeries:
     gust_mph: list[float]
     rain_in_hr: list[float]
     snow_in_hr: list[float]
+    source: str = "Open-Meteo"
 
     @property
     def end_ts(self) -> int:
@@ -113,7 +114,9 @@ def _clamp_end(end: datetime, now: datetime) -> datetime:
     return min(end, limit)
 
 
-def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list[HourlySeries]:
+def _request_batch(
+    keys: list[PointKey], start_date: str, end_date: str, delays: tuple[float, ...] = RETRY_DELAYS
+) -> list[HourlySeries]:
     params = {
         "latitude": ",".join(f"{lat:.2f}" for lat, _ in keys),
         "longitude": ",".join(f"{lon:.2f}" for _, lon in keys),
@@ -127,7 +130,7 @@ def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list
     if settings.OPEN_METEO_API_KEY:
         params["apikey"] = settings.OPEN_METEO_API_KEY
     last_err, last_status = "unknown error", 0
-    for attempt in range(len(RETRY_DELAYS) + 1):
+    for attempt in range(len(delays) + 1):
         try:
             resp = requests.get(
                 settings.OPEN_METEO_URL,
@@ -151,8 +154,8 @@ def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list
                 except ValueError:
                     pass
                 break
-        if attempt < len(RETRY_DELAYS):
-            time.sleep(RETRY_DELAYS[attempt])
+        if attempt < len(delays):
+            time.sleep(delays[attempt])
     if last_status == 429:
         raise RateLimitedError(
             "The weather provider is rate-limiting this server right now. "
@@ -179,29 +182,72 @@ def _parse_location(item: dict) -> HourlySeries:
     )
 
 
-def fetch_series(
-    points: list[tuple[float, float]], start: datetime, end: datetime
-) -> dict[PointKey, HourlySeries]:
-    """Hourly series for every distinct (rounded) point covering ``start``..``end`` (UTC)."""
+class SeriesMap(dict):
+    """{point key: HourlySeries} that also says which provider(s) the data came from."""
+
+    @property
+    def provider(self) -> str:
+        names = sorted({v.source for v in self.values()})
+        return " + ".join(names) if names else "Open-Meteo"
+
+
+OM_BLOCKED_KEY = "wx:open-meteo-blocked"
+OM_BLOCKED_SECONDS = 5 * 60
+FAST_RETRY_DELAYS = (1.0,)  # when a fallback exists, don't burn 30 s waiting on a throttled provider
+
+
+def _fetch_missing(missing: list[PointKey], start: datetime, end: datetime, start_date: str, end_date: str) -> list[HourlySeries]:
+    """Fetch forecasts for ``missing`` points: Open-Meteo first, MET Norway if it is throttling us."""
+    from . import met
+
+    mode = settings.WEATHER_PROVIDER  # "auto" | "open-meteo" | "met"
+    start_ts = int(start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0).timestamp())
+    hours = int((end - start).total_seconds() // 3600) + 3
+
+    def via_met() -> list[HourlySeries]:
+        try:
+            return met.fetch_many(missing, start_ts, hours)
+        except met.MetError as exc:
+            raise WeatherError(str(exc)) from exc
+
+    if mode == "met" or (mode == "auto" and cache.get(OM_BLOCKED_KEY)):
+        return via_met()
+
+    delays = RETRY_DELAYS if mode == "open-meteo" else FAST_RETRY_DELAYS
+    batches = [missing[i : i + BATCH_SIZE] for i in range(0, len(missing), BATCH_SIZE)]
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            chunks = list(pool.map(lambda b: _request_batch(b, start_date, end_date, delays), batches))
+        return [series for chunk in chunks for series in chunk]
+    except WeatherError as exc:
+        if mode != "auto":
+            raise
+        logger.warning("Open-Meteo failed (%s); falling back to MET Norway", exc)
+        cache.set(OM_BLOCKED_KEY, True, OM_BLOCKED_SECONDS)  # later requests skip straight to the fallback
+        return via_met()
+
+
+def fetch_series(points: list[tuple[float, float]], start: datetime, end: datetime) -> SeriesMap:
+    """Hourly series for every distinct (grid-snapped) point covering ``start``..``end`` (UTC)."""
     now = datetime.now(timezone.utc)
     end = _clamp_end(end, now)
     start_date, end_date = start.astimezone(timezone.utc).date().isoformat(), end.astimezone(timezone.utc).date().isoformat()
     keys = list(dict.fromkeys(point_key(lat, lon) for lat, lon in points))
 
-    result: dict[PointKey, HourlySeries] = {}
+    def ckey(key: PointKey) -> str:
+        return f"wx2:{key[0]}:{key[1]}:{start_date}:{end_date}"
+
+    result = SeriesMap()
     missing: list[PointKey] = []
     for key in keys:
-        hit = cache.get(f"wx2:{key[0]}:{key[1]}:{start_date}:{end_date}")
+        hit = cache.get(ckey(key))
         if hit is not None:
             result[key] = hit
         else:
             missing.append(key)
 
-    batches = [missing[i : i + BATCH_SIZE] for i in range(0, len(missing), BATCH_SIZE)]
-    if batches:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            for batch, series_list in zip(batches, pool.map(lambda b: _request_batch(b, start_date, end_date), batches)):
-                for key, series in zip(batch, series_list):
-                    result[key] = series
-                    cache.set(f"wx2:{key[0]}:{key[1]}:{start_date}:{end_date}", series, FORECAST_CACHE_SECONDS)
+    if missing:
+        for key, series in zip(missing, _fetch_missing(missing, start, end, start_date, end_date)):
+            result[key] = series
+            cache.set(ckey(key), series, FORECAST_CACHE_SECONDS)
     return result

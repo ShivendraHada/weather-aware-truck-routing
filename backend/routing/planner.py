@@ -316,7 +316,7 @@ def plan_trip(
         "checkpoint_interval_mi": interval,
         "options": {"hos": hos, "use_gusts": use_gusts},
         "warnings": warnings,
-        "weather_source": "Open-Meteo hourly forecast",
+        "weather_source": f"{getattr(series, 'provider', 'Open-Meteo')} hourly forecast",
         "generated_at": iso(datetime.now(timezone.utc)),
     }
 

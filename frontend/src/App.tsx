@@ -69,7 +69,7 @@ export default function App() {
           <RoutePanel plan={plan} selectedId={selectedId} onSelect={setSelectedId}
             onFocus={(routeId, index) => setFocus({ routeId, index, nonce: Date.now() })} />
         )}
-        <footer>Routing: OSRM · Weather: Open-Meteo · Places: Photon/OSM. Times shown in your local time zone.</footer>
+        <footer>Routing: OSRM · Weather: {plan ? plan.weather_source.replace(" hourly forecast", "") : "Open-Meteo / MET Norway"} · Places: Photon/Open-Meteo. Times shown in your local time zone.</footer>
       </aside>
       <main className="mapwrap">
         <MapView plan={plan} selectedId={selectedId} onSelect={setSelectedId} origin={places[0]} destination={places[1]}

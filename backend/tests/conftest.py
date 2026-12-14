@@ -16,6 +16,12 @@ DEPARTURE = (datetime.now(timezone.utc) + timedelta(days=1)).replace(minute=0, s
 
 
 @pytest.fixture(autouse=True)
+def _pin_weather_provider(settings):
+    """Unit tests exercise one provider at a time; fallback tests opt in with settings.WEATHER_PROVIDER = "auto"."""
+    settings.WEATHER_PROVIDER = "open-meteo"
+
+
+@pytest.fixture(autouse=True)
 def _clear_cache():
     cache.clear()
     yield

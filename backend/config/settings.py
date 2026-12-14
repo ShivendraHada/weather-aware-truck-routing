@@ -79,6 +79,9 @@ OPEN_METEO_URL = os.environ.get(
     "https://customer-api.open-meteo.com/v1/forecast" if OPEN_METEO_API_KEY else "https://api.open-meteo.com/v1/forecast",
 )
 OPEN_METEO_GEOCODING_URL = os.environ.get("OPEN_METEO_GEOCODING_URL", "https://geocoding-api.open-meteo.com/v1/search")
+# "auto": Open-Meteo, falling back to MET Norway when it throttles us. Or force "open-meteo" / "met".
+WEATHER_PROVIDER = os.environ.get("WEATHER_PROVIDER", "auto")
+MET_URL = os.environ.get("MET_URL", "https://api.met.no/weatherapi/locationforecast/2.0/compact")
 PHOTON_URL = os.environ.get("PHOTON_URL", "https://photon.komoot.io/api/")
 UPSTREAM_USER_AGENT = "WeatherAwareTruckRouting/1.0"
 UPSTREAM_TIMEOUT_S = float(os.environ.get("UPSTREAM_TIMEOUT_S", "20"))
