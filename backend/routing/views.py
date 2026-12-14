@@ -8,7 +8,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from . import geocode, planner
-from .osrm import RoutingError
+from .osrm import NoRouteError, RoutingError
 from .serializers import TripRequestSerializer
 from .weather import WeatherError
 
@@ -39,8 +39,10 @@ def _run(request, fn):
     data = ser.validated_data
     try:
         return Response(fn(ser, data))
+    except NoRouteError as exc:
+        return _error(str(exc), 422)
     except RoutingError as exc:
-        return _error(str(exc), 422 if "No drivable" in str(exc) or "same place" in str(exc) or "too far" in str(exc) else 502)
+        return _error(str(exc), 502)
     except WeatherError as exc:
         return _error(str(exc), 502)
 
@@ -50,7 +52,8 @@ def plan_view(request):
     return _run(
         request,
         lambda ser, d: planner.plan_trip(
-            ser.origin_latlon, ser.destination_latlon, d["departure"], d["load_weight_lb"], int(d["interval_miles"])
+            ser.origin_latlon, ser.destination_latlon, d["departure"], d["load_weight_lb"], int(d["interval_miles"]),
+            d["include_breaks"], d["use_gusts"],
         ),
     )
 
@@ -59,7 +62,9 @@ def plan_view(request):
 def heatmap_view(request):
     return _run(
         request,
-        lambda ser, d: planner.heatmap(ser.origin_latlon, ser.destination_latlon, d["departure"], d["load_weight_lb"]),
+        lambda ser, d: planner.heatmap(ser.origin_latlon, ser.destination_latlon, d["departure"], d["load_weight_lb"],
+            d["include_breaks"], d["use_gusts"],
+        ),
     )
 
 

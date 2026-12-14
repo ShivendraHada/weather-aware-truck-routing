@@ -36,13 +36,19 @@ SIMPLIFY_TOLERANCE_M = 30.0
 # may lie within DISTINCT_CORRIDOR_M of another route.
 MAX_SHARED_FRACTION = 0.80
 DISTINCT_CORRIDOR_M = 3_000.0
-# ...and may not take more than this multiple of the fastest route's time.
-MAX_DURATION_RATIO = 1.6
+# ...and may not take more than this multiple of the fastest route's time (and see below for length).
+MAX_DURATION_RATIO = 1.4
+# Detours must also stay reasonably close in length to the fastest route.
+MAX_DISTANCE_RATIO = 1.35
 ROUTE_CACHE_SECONDS = 30 * 60
 
 
 class RoutingError(Exception):
     """Raised when no route can be produced (bad input, no road connection, upstream down)."""
+
+
+class NoRouteError(RoutingError):
+    """The request was fine but the places cannot be routed (client-side problem, HTTP 422)."""
 
 
 @dataclass
@@ -123,9 +129,9 @@ def _osrm_get(session: requests.Session, coords: list[LatLon], alternatives: boo
     data = resp.json()
     code = data.get("code")
     if code == "NoRoute":
-        raise RoutingError("No drivable route exists between those locations.")
+        raise NoRouteError("No drivable route exists between those locations.")
     if code == "NoSegment":
-        raise RoutingError("One of the locations is too far from any road.")
+        raise NoRouteError("One of the locations is too far from any road.")
     if code != "Ok":
         raise RoutingError(data.get("message") or f"Routing service returned '{code}'.")
     return data["routes"]
@@ -149,7 +155,8 @@ def _shared_fraction(candidate: RouteGeometry, other: RouteGeometry) -> float:
 
 def _is_distinct(candidate: RouteGeometry, accepted: list[RouteGeometry]) -> bool:
     fastest = min(r.duration_s for r in accepted)
-    if candidate.duration_s > fastest * MAX_DURATION_RATIO:
+    shortest = min(r.distance_m for r in accepted)
+    if candidate.duration_s > fastest * MAX_DURATION_RATIO or candidate.distance_m > shortest * MAX_DISTANCE_RATIO:
         return False
     return all(_shared_fraction(candidate, r) <= MAX_SHARED_FRACTION for r in accepted)
 
@@ -209,7 +216,7 @@ def _generate(origin: LatLon, dest: LatLon, count: int) -> list[RouteGeometry]:
 def get_routes(origin: LatLon, dest: LatLon, count: int = 3) -> list[RouteGeometry]:
     """Up to ``count`` distinct routes, fastest first. Cached for 30 minutes."""
     if haversine_m(origin, dest) < 500:
-        raise RoutingError("Origin and destination are the same place.")
+        raise NoRouteError("Origin and destination are the same place.")
     key = f"routes:{origin[0]:.4f},{origin[1]:.4f}:{dest[0]:.4f},{dest[1]:.4f}:{count}"
     cached = cache.get(key)
     if cached is not None:

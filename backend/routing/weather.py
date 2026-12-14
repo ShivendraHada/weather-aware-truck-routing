@@ -1,6 +1,6 @@
 """Hourly forecast client (Open-Meteo, no API key).
 
-* Wind: ``wind_speed_10m`` in mph (sustained speed, not gusts).
+* Wind: ``wind_speed_10m`` in mph (sustained); ``wind_gusts_10m`` is also kept for the optional "use gusts" mode.
 * Rain: ``rain`` mm over the preceding hour -> in/hr.
 * Snow: ``snowfall`` cm of fresh snow over the preceding hour -> in/hr.
 
@@ -14,6 +14,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import NamedTuple
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -40,10 +41,24 @@ def point_key(lat: float, lon: float) -> PointKey:
     return (round(lat, 2), round(lon, 2))
 
 
+class Sample(NamedTuple):
+    """Interpolated weather at one place and time."""
+
+    wind_mph: float  # sustained 10 m wind
+    gust_mph: float
+    rain_in_hr: float
+    snow_in_hr: float
+    clamped: bool  # requested time was outside the forecast window
+
+    def wind(self, use_gusts: bool) -> float:
+        return max(self.wind_mph, self.gust_mph) if use_gusts else self.wind_mph
+
+
 @dataclass
 class HourlySeries:
     start_ts: int  # unix seconds of first hourly value (on the hour, UTC)
     wind_mph: list[float]
+    gust_mph: list[float]
     rain_in_hr: list[float]
     snow_in_hr: list[float]
 
@@ -62,15 +77,15 @@ class HourlySeries:
         i = int(pos)
         return i, pos - i, False
 
-    def at(self, ts: float) -> tuple[float, float, float, bool]:
-        """Interpolated (wind mph, rain in/hr, snow in/hr, clamped) at unix time ``ts``."""
+    def at(self, ts: float) -> Sample:
+        """Interpolated weather at unix time ``ts``."""
         i, frac, clamped = self.index_for(ts)
         j = min(i + 1, len(self.wind_mph) - 1)
 
         def lerp(arr: list[float]) -> float:
             return arr[i] + (arr[j] - arr[i]) * frac
 
-        return lerp(self.wind_mph), lerp(self.rain_in_hr), lerp(self.snow_in_hr), clamped
+        return Sample(lerp(self.wind_mph), lerp(self.gust_mph), lerp(self.rain_in_hr), lerp(self.snow_in_hr), clamped)
 
 
 def forecast_window_ok(start: datetime, end: datetime, now: datetime | None = None) -> str | None:
@@ -92,7 +107,7 @@ def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list
     params = {
         "latitude": ",".join(f"{lat:.2f}" for lat, _ in keys),
         "longitude": ",".join(f"{lon:.2f}" for _, lon in keys),
-        "hourly": "wind_speed_10m,rain,snowfall",
+        "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall",
         "wind_speed_unit": "mph",
         "timezone": "GMT",
         "timeformat": "unixtime",
@@ -140,6 +155,7 @@ def _parse_location(item: dict) -> HourlySeries:
     return HourlySeries(
         start_ts=int(times[0]),
         wind_mph=clean(hourly["wind_speed_10m"], float),
+        gust_mph=clean(hourly["wind_gusts_10m"], float),
         rain_in_hr=clean(hourly["rain"], lambda v: v / MM_PER_INCH),
         snow_in_hr=clean(hourly["snowfall"], lambda v: v / CM_PER_INCH),
     )
@@ -157,7 +173,7 @@ def fetch_series(
     result: dict[PointKey, HourlySeries] = {}
     missing: list[PointKey] = []
     for key in keys:
-        hit = cache.get(f"wx:{key[0]}:{key[1]}:{start_date}:{end_date}")
+        hit = cache.get(f"wx2:{key[0]}:{key[1]}:{start_date}:{end_date}")
         if hit is not None:
             result[key] = hit
         else:
@@ -169,5 +185,5 @@ def fetch_series(
             for batch, series_list in zip(batches, pool.map(lambda b: _request_batch(b, start_date, end_date), batches)):
                 for key, series in zip(batch, series_list):
                     result[key] = series
-                    cache.set(f"wx:{key[0]}:{key[1]}:{start_date}:{end_date}", series, FORECAST_CACHE_SECONDS)
+                    cache.set(f"wx2:{key[0]}:{key[1]}:{start_date}:{end_date}", series, FORECAST_CACHE_SECONDS)
     return result

@@ -22,6 +22,8 @@ class TripRequestSerializer(serializers.Serializer):
     departure = serializers.DateTimeField()  # ISO 8601; naive values are read as UTC
     load_weight_lb = serializers.FloatField(min_value=0, max_value=MAX_LOAD_LB)
     interval_miles = serializers.ChoiceField(choices=ALLOWED_INTERVALS, default=25)
+    include_breaks = serializers.BooleanField(default=False)  # add HOS rest breaks to ETAs
+    use_gusts = serializers.BooleanField(default=False)  # rate wind by gusts instead of sustained speed
 
     def validate_departure(self, value: datetime) -> datetime:
         if value.tzinfo is None:

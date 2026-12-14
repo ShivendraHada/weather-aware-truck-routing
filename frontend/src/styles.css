@@ -59,7 +59,17 @@ footer { color: var(--muted); font-size: 11px; padding: 6px 2px 14px; }
 .slider button { width: 34px; height: 30px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; cursor: pointer; }
 .when { white-space: nowrap; font-size: 12px; font-weight: 600; min-width: 150px; text-align: right; }
 @media (max-width: 860px) {
-  .app { grid-template-columns: 1fr; grid-template-rows: 52vh 48vh; }
+  .app { grid-template-columns: 1fr; }
   .app .mapwrap { order: -1; }
-  .when { min-width: 0; white-space: normal; }
+  .when { min-width: 0; white-space: normal; font-size: 11px; }
+  .app { grid-template-rows: 56vh 44vh; }
+  .heatbar { left: 6px; right: 6px; bottom: 20px; padding: 5px 8px; border-radius: 10px; }
+  .heatbar .top { font-size: 11px; gap: 2px 8px; }
+  .legend { gap: 6px; }
+  .slider { margin-top: 3px; gap: 6px; }
+  .slider button { width: 28px; height: 24px; }
 }
+.checks { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.checks label { display: flex; gap: 6px; align-items: flex-start; }
+.checks input { width: auto; margin-top: 2px; }
+.rest { color: var(--muted); font-weight: 400; font-size: 12px; }

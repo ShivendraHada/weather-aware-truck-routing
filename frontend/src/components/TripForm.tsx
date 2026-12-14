@@ -14,6 +14,8 @@ export default function TripForm({ busy, onSubmit, onPlaces }: Props) {
   const [departure, setDeparture] = useState(() => localInput(new Date(Date.now() + 3600_000)));
   const [load, setLoad] = useState("35000");
   const [interval, setIntervalMi] = useState<10 | 25 | 50>(25);
+  const [breaks, setBreaks] = useState(false);
+  const [gusts, setGusts] = useState(false);
   const [error, setError] = useState("");
 
   const submit = (e: React.FormEvent) => {
@@ -24,7 +26,7 @@ export default function TripForm({ busy, onSubmit, onPlaces }: Props) {
     const when = new Date(departure);
     if (Number.isNaN(when.getTime())) return setError("Enter a valid departure time.");
     setError("");
-    onSubmit({ origin, destination: dest, departure: when.toISOString(), load_weight_lb: lb, interval_miles: interval });
+    onSubmit({ origin, destination: dest, departure: when.toISOString(), load_weight_lb: lb, interval_miles: interval, include_breaks: breaks, use_gusts: gusts });
   };
 
   return (
@@ -48,6 +50,10 @@ export default function TripForm({ busy, onSubmit, onPlaces }: Props) {
             <button type="button" key={m} className={m === interval ? "on" : ""} onClick={() => setIntervalMi(m)}>{m} mi</button>
           ))}
         </div>
+      </div>
+      <div className="checks">
+        <label><input type="checkbox" checked={breaks} onChange={(e) => setBreaks(e.target.checked)} /> Include required rest breaks (30 min / 8 h, 10 h / 11 h driving)</label>
+        <label><input type="checkbox" checked={gusts} onChange={(e) => setGusts(e.target.checked)} /> Rate wind by gusts (stricter)</label>
       </div>
       {error && <p className="err" role="alert">{error}</p>}
       <button className="primary" disabled={busy}>{busy ? "Analyzing routes…" : "Find safest route"}</button>

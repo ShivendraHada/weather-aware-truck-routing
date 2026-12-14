@@ -5,6 +5,36 @@ import { levelRgb } from "./risk";
 const CELL_PX = 8; // render resolution; the browser smooths the upscale
 const MILES_TO_M = 1609.344;
 
+export interface Splat { x: number; y: number; sigma: number; level: number } // grid-cell units
+
+/**
+ * Gaussian-kernel regression of risk level onto a w x h grid. Returns the summed weights and the
+ * weight-times-level sums; value = sumWL / sumW, coverage = sumW. Using an average (not a sum)
+ * means many Low samples can never add up to look like High.
+ */
+export function riskField(splats: Splat[], w: number, h: number) {
+  const sumW = new Float32Array(w * h);
+  const sumWL = new Float32Array(w * h);
+  for (const { x: cx, y: cy, sigma, level } of splats) {
+    const reach = Math.ceil(sigma * 2.5);
+    if (cx + reach < 0 || cy + reach < 0 || cx - reach > w || cy - reach > h) continue;
+    const inv = 1 / (2 * sigma * sigma);
+    const x0 = Math.max(0, Math.floor(cx - reach)), x1 = Math.min(w - 1, Math.ceil(cx + reach));
+    const y0 = Math.max(0, Math.floor(cy - reach)), y1 = Math.min(h - 1, Math.ceil(cy + reach));
+    for (let y = y0; y <= y1; y++) {
+      const dy = y + 0.5 - cy;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x + 0.5 - cx;
+        const wgt = Math.exp(-(dx * dx + dy * dy) * inv);
+        const i = y * w + x;
+        sumW[i] += wgt;
+        sumWL[i] += wgt * level;
+      }
+    }
+  }
+  return { sumW, sumWL };
+}
+
 /**
  * Canvas weather-risk surface. Unlike a density heatmap, each pixel is a
  * Gaussian-kernel *average* of the risk level of nearby samples, so several
@@ -82,31 +112,15 @@ export class RiskSurface {
       return;
     }
 
-    const sumW = new Float32Array(w * h);
-    const sumWL = new Float32Array(w * h);
     const zoom = this.map.getZoom();
+    const splats: Splat[] = [];
     for (const p of this.points) {
       const pt = this.map.latLngToContainerPoint([p.lat, p.lon]);
       const mpp = (40075016.686 * Math.cos((p.lat * Math.PI) / 180)) / (256 * 2 ** zoom);
       const sigma = Math.max(10, (this.spacingMi * MILES_TO_M * 0.75) / mpp) / CELL_PX; // in cells
-      const cx = pt.x / CELL_PX, cy = pt.y / CELL_PX;
-      const reach = Math.ceil(sigma * 2.5);
-      if (cx + reach < 0 || cy + reach < 0 || cx - reach > w || cy - reach > h) continue;
-      const level = p.level[this.hour] ?? 0;
-      const inv = 1 / (2 * sigma * sigma);
-      const x0 = Math.max(0, Math.floor(cx - reach)), x1 = Math.min(w - 1, Math.ceil(cx + reach));
-      const y0 = Math.max(0, Math.floor(cy - reach)), y1 = Math.min(h - 1, Math.ceil(cy + reach));
-      for (let y = y0; y <= y1; y++) {
-        const dy = y + 0.5 - cy;
-        for (let x = x0; x <= x1; x++) {
-          const dx = x + 0.5 - cx;
-          const wgt = Math.exp(-(dx * dx + dy * dy) * inv);
-          const i = y * w + x;
-          sumW[i] += wgt;
-          sumWL[i] += wgt * level;
-        }
-      }
+      splats.push({ x: pt.x / CELL_PX, y: pt.y / CELL_PX, sigma, level: p.level[this.hour] ?? 0 });
     }
+    const { sumW, sumWL } = riskField(splats, w, h);
 
     const data = img.data;
     for (let i = 0; i < sumW.length; i++) {

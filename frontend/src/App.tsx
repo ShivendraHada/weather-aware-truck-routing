@@ -18,7 +18,15 @@ export default function App() {
   const [hour, setHour] = useState(0);
   const [showHeat, setShowHeat] = useState(true);
   const [focus, setFocus] = useState<{ routeId: string; index: number; nonce: number } | null>(null);
+  const [slow, setSlow] = useState(false);
   const abort = useRef<AbortController | null>(null);
+
+  // Free hosting sleeps when idle; tell the user why the first request is slow instead of looking broken.
+  useEffect(() => {
+    if (!busy) { setSlow(false); return; }
+    const t = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(t);
+  }, [busy]);
 
   const run = useCallback(async (trip: TripInput) => {
     abort.current?.abort();
@@ -51,7 +59,12 @@ export default function App() {
         <h1>🚛 Weather-Aware Truck Routing</h1>
         <TripForm busy={busy} onSubmit={run} onPlaces={(o, d) => setPlaces([o, d])} />
         {error && <div className="card warn" role="alert">{error}</div>}
-        {busy && <div className="card">Fetching routes and forecasts… this can take several seconds for long trips.</div>}
+        {busy && (
+          <div className="card" role="status">
+            Fetching routes and forecasts… this can take several seconds for long trips.
+            {slow && <p><b>Still working.</b> If the server was idle it may be waking up (free hosting) — the first request can take up to a minute.</p>}
+          </div>
+        )}
         {plan && selectedId && !busy && (
           <RoutePanel plan={plan} selectedId={selectedId} onSelect={setSelectedId}
             onFocus={(routeId, index) => setFocus({ routeId, index, nonce: Date.now() })} />

@@ -6,6 +6,8 @@ export interface TripInput {
   departure: string; // ISO UTC
   load_weight_lb: number;
   interval_miles: 10 | 25 | 50;
+  include_breaks: boolean; // add required rest breaks (hours-of-service) to ETAs
+  use_gusts: boolean; // rate wind by gusts instead of sustained speed
 }
 
 export interface Checkpoint {
@@ -19,7 +21,7 @@ export interface Segment { level: number; start_mi: number; end_mi: number; path
 
 export interface Route {
   id: string; label: string; via: string; color: string;
-  distance_mi: number; duration_s: number; departure: string; arrival: string;
+  distance_mi: number; duration_s: number; driving_s: number; departure: string; arrival: string;
   path: [number, number][]; segments: Segment[];
   miles_by_level: Record<"low" | "moderate" | "high" | "severe" | "no_travel", number>;
   avg_risk: number; max_level: number; worst_checkpoint: number; blocked: boolean;
@@ -32,6 +34,7 @@ export interface PlanResponse {
   recommended_route_id: string;
   recommendation: { route_id: string; reason: string; criteria: string[]; ranking: string[] };
   checkpoint_interval_mi: number;
+  options: { hos: boolean; use_gusts: boolean };
   warnings: string[];
   weather_source: string;
   generated_at: string;

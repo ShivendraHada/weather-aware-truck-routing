@@ -43,11 +43,15 @@ export default function RoutePanel({ plan, selectedId, onSelect, onFocus }: Prop
           </div>
           <div className="via">via {r.via}</div>
           <div className="stats">
-            <span>{fmtMi(r.distance_mi)}</span><span>{fmtDuration(r.duration_s)}</span><span>Arrive {fmtTime(r.arrival)}</span>
+            <span>{fmtMi(r.distance_mi)}</span><span>{fmtDuration(r.duration_s)}</span>{r.duration_s - r.driving_s > 60 && <span className="rest">incl. {fmtDuration(r.duration_s - r.driving_s)} rest</span>}<span>Arrive {fmtTime(r.arrival)}</span>
           </div>
           <MixBar route={r} />
           <div className="mixlegend">
-            Severe {fmtMi(r.miles_by_level.severe + r.miles_by_level.no_travel)} · High {fmtMi(r.miles_by_level.high)} · Avg risk {r.avg_risk.toFixed(2)}/4
+            {[["No Travel", r.miles_by_level.no_travel], ["Severe", r.miles_by_level.severe], ["High", r.miles_by_level.high]]
+              .filter(([, v]) => (v as number) > 0)
+              .map(([k, v]) => `${k} ${fmtMi(v as number)}`)
+              .join(" · ") || "No High or worse weather"}
+            {" · "}Avg risk {r.avg_risk.toFixed(2)}/4
           </div>
         </button>
       ))}

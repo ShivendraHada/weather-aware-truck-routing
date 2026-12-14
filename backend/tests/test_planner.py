@@ -18,7 +18,8 @@ def test_segments_tile_the_route_exactly():
 
 def test_effective_interval_raised_for_very_long_routes():
     assert effective_interval(10, 500) == 10
-    assert effective_interval(10, 2500) == 25
+    assert effective_interval(10, 2500) == 10
+    assert effective_interval(10, 4000) == 25
 
 
 def mk(label, nt=0, sev=0, high=0, avg=0.0, hours=10):
@@ -56,3 +57,16 @@ def test_polyline_decode_and_slice():
 def test_simplify_drops_collinear_points():
     pts = [(0, i * 0.001) for i in range(50)]
     assert len(simplify(pts, 10)) == 2
+
+
+def test_explanation_mentions_why_fastest_was_passed_over():
+    fast = mk("A", sev=40, hours=5)
+    best = mk("B", sev=0, hours=6)
+    other = mk("C", sev=0, hours=7)
+    msg = explain_choice(best, other, fastest=fast)
+    assert "travel time" in msg and "fastest route (A)" in msg and "Severe miles" in msg
+
+
+def test_explanation_when_best_is_fastest_has_no_extra_sentence():
+    best = mk("A", hours=5)
+    assert "passed over" not in explain_choice(best, mk("B", hours=6), fastest=best)

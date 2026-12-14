@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from . import osrm
+from .hos import elapsed_with_breaks
 from .geo import METERS_PER_MILE, LatLon, bearing_deg, interp_piecewise, offset_point
 from .osrm import RouteGeometry
 from .risk import Risk, WeatherAssessment, assess
 from .weather import HourlySeries, fetch_series, point_key
 
 ALLOWED_INTERVALS = (10, 25, 50)
-MAX_CHECKPOINTS_PER_ROUTE = 200
+MAX_CHECKPOINTS_PER_ROUTE = 260  # lets 10-mile spacing work up to ~2,600-mile trips
 HEATMAP_HOURS = 48  # slider covers 0..48 inclusive
 MAX_HEATMAP_POINTS = 300
 ROUTE_COLORS = ("#2563eb", "#9333ea", "#0d9488")
@@ -49,9 +50,15 @@ def segment_bounds(dists: list[float]) -> list[tuple[float, float]]:
 
 
 def time_at_distance_s(route: RouteGeometry, dist_m: float) -> float:
+    """Driving time (no breaks) needed to reach ``dist_m`` along the route."""
     knots = route.knot_dist_m
     scaled = dist_m * (knots[-1] / route.path.total_m) if route.path.total_m else dist_m
     return interp_piecewise(knots, route.knot_time_s, scaled)
+
+
+def trip_elapsed_s(driving_s: float, hos: bool) -> float:
+    """Wall-clock time for ``driving_s`` of driving, optionally including required rest breaks."""
+    return elapsed_with_breaks(driving_s) if hos else driving_s
 
 
 @dataclass
@@ -77,18 +84,20 @@ def build_checkpoints(
     departure: datetime,
     load_lb: float,
     series: dict,
+    hos: bool = False,
+    use_gusts: bool = False,
 ) -> list[Checkpoint]:
     dists = checkpoint_distances(route.distance_mi, interval_mi)
     bounds = segment_bounds(dists)
     checkpoints: list[Checkpoint] = []
     for i, (d_mi, (s_mi, e_mi)) in enumerate(zip(dists, bounds)):
         lat, lon = route.path.point_at(d_mi * METERS_PER_MILE)
-        eta = departure + timedelta(seconds=time_at_distance_s(route, d_mi * METERS_PER_MILE))
+        driving_s = time_at_distance_s(route, d_mi * METERS_PER_MILE)
+        eta = departure + timedelta(seconds=trip_elapsed_s(driving_s, hos))
         hourly: HourlySeries = series[point_key(lat, lon)]
-        wind, rain, snow, clamped = hourly.at(eta.timestamp())
-        checkpoints.append(
-            Checkpoint(i, d_mi, s_mi, e_mi, lat, lon, eta, assess(wind, rain, snow, load_lb), clamped)
-        )
+        sample = hourly.at(eta.timestamp())
+        assessment = assess(sample.wind(use_gusts), sample.rain_in_hr, sample.snow_in_hr, load_lb)
+        checkpoints.append(Checkpoint(i, d_mi, s_mi, e_mi, lat, lon, eta, assessment, sample.clamped))
     return checkpoints
 
 
@@ -132,16 +141,32 @@ CRITERIA = (
 )
 
 
-def explain_choice(best: dict, runner_up: dict | None) -> str:
+def _deciding_criterion(best: dict, other: dict):
+    """First criterion (in brief order) where ``best`` beats ``other``: (label, best value, other value)."""
+    for (_, label, getter, fmt), a, b in zip(CRITERIA, ranking_key(best), ranking_key(other)):
+        if a != b:
+            return label, fmt.format(getter(best)), fmt.format(getter(other))
+    return None
+
+
+def explain_choice(best: dict, runner_up: dict | None, fastest: dict | None = None) -> str:
     if runner_up is None:
         return "Only one route was available."
-    for (_, label, getter, fmt), a, b in zip(CRITERIA, ranking_key(best), ranking_key(runner_up)):
-        if a != b:
-            return (
-                f"{best['label']} has the lowest {label} "
-                f"({fmt.format(getter(best))} vs {fmt.format(getter(runner_up))} on {runner_up['label']})."
-            )
-    return f"{best['label']} ties on every risk measure and is the fastest."
+    deciding = _deciding_criterion(best, runner_up)
+    if deciding is None:
+        text = f"{best['label']} ties on every risk measure and is the fastest."
+    else:
+        label, mine, theirs = deciding
+        text = f"{best['label']} has the lowest {label} ({mine} vs {theirs} on {runner_up['label']})."
+    # Make it obvious why the fastest route was not picked.
+    if fastest is not None and fastest is not best and fastest is not runner_up:
+        passed = _deciding_criterion(best, fastest)
+        if passed:
+            label, mine, theirs = passed
+            text += f" The fastest route ({fastest['label']}) was passed over for {label} ({theirs} vs {mine})."
+    elif fastest is runner_up and fastest is not best:
+        pass  # already named in the sentence above
+    return text
 
 
 def iso(dt: datetime) -> str:
@@ -152,9 +177,12 @@ def _r5(p: LatLon) -> list[float]:
     return [round(p[0], 5), round(p[1], 5)]
 
 
-def route_payload(index: int, route: RouteGeometry, checkpoints: list[Checkpoint], departure: datetime) -> dict:
+def route_payload(
+    index: int, route: RouteGeometry, checkpoints: list[Checkpoint], departure: datetime, hos: bool = False
+) -> dict:
     miles = miles_by_level(checkpoints)
-    arrival = departure + timedelta(seconds=route.duration_s)
+    elapsed_s = trip_elapsed_s(route.duration_s, hos)
+    arrival = departure + timedelta(seconds=elapsed_s)
 
     # Contiguous same-level stretches for map colouring.
     segments: list[dict] = []
@@ -176,7 +204,8 @@ def route_payload(index: int, route: RouteGeometry, checkpoints: list[Checkpoint
         "via": route.via,
         "color": ROUTE_COLORS[index % len(ROUTE_COLORS)],
         "distance_mi": round(route.distance_mi, 1),
-        "duration_s": round(route.duration_s),
+        "duration_s": round(elapsed_s),  # travel time incl. required breaks when HOS is on
+        "driving_s": round(route.duration_s),
         "departure": iso(departure),
         "arrival": iso(arrival),
         "path": [_r5(p) for p in route.path.points],
@@ -219,7 +248,15 @@ def weather_window(departure: datetime, longest_duration_s: float) -> tuple[date
     return start, start + timedelta(hours=hours)
 
 
-def plan_trip(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float, interval_mi: int) -> dict:
+def plan_trip(
+    origin: LatLon,
+    dest: LatLon,
+    departure: datetime,
+    load_lb: float,
+    interval_mi: int,
+    hos: bool = False,
+    use_gusts: bool = False,
+) -> dict:
     routes = osrm.get_routes(origin, dest, count=3)
     warnings: list[str] = []
 
@@ -231,7 +268,7 @@ def plan_trip(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float,
     if len(routes) < 3:
         warnings.append(f"Only {len(routes)} distinct route(s) could be found for this trip.")
 
-    start, end = weather_window(departure, max(r.duration_s for r in routes))
+    start, end = weather_window(departure, max(trip_elapsed_s(r.duration_s, hos) for r in routes))
     wanted: list[LatLon] = []
     for route in routes:
         for d in checkpoint_distances(route.distance_mi, interval):
@@ -240,8 +277,8 @@ def plan_trip(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float,
 
     payloads = []
     for i, route in enumerate(routes):
-        cps = build_checkpoints(route, interval, departure, load_lb, series)
-        payloads.append(route_payload(i, route, cps, departure))
+        cps = build_checkpoints(route, interval, departure, load_lb, series, hos, use_gusts)
+        payloads.append(route_payload(i, route, cps, departure, hos))
 
     fastest = min(payloads, key=lambda p: p["duration_s"])
     shortest = min(payloads, key=lambda p: p["distance_mi"])
@@ -272,11 +309,12 @@ def plan_trip(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float,
         "recommended_route_id": best["id"],
         "recommendation": {
             "route_id": best["id"],
-            "reason": explain_choice(best, ranked[1] if len(ranked) > 1 else None),
+            "reason": explain_choice(best, ranked[1] if len(ranked) > 1 else None, fastest),
             "criteria": [name for name, *_ in CRITERIA],
             "ranking": [p["id"] for p in ranked],
         },
         "checkpoint_interval_mi": interval,
+        "options": {"hos": hos, "use_gusts": use_gusts},
         "warnings": warnings,
         "weather_source": "Open-Meteo hourly forecast",
         "generated_at": iso(datetime.now(timezone.utc)),
@@ -305,10 +343,10 @@ def heatmap_sample_points(routes: list[RouteGeometry]) -> tuple[list[LatLon], fl
     return list(cells.values()), spacing
 
 
-def heatmap(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float) -> dict:
+def heatmap(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float, hos: bool = False, use_gusts: bool = False) -> dict:
     routes = osrm.get_routes(origin, dest, count=3)
     points, spacing = heatmap_sample_points(routes)
-    start, end = weather_window(departure, max(r.duration_s for r in routes))
+    start, end = weather_window(departure, max(trip_elapsed_s(r.duration_s, hos) for r in routes))
     series = fetch_series(points, start, end)
 
     t0 = departure.replace(minute=0, second=0, microsecond=0)
@@ -317,11 +355,12 @@ def heatmap(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float) -
         hourly = series[point_key(lat, lon)]
         wind, rain, snow, level = [], [], [], []
         for h in range(HEATMAP_HOURS + 1):
-            w, r, s, _ = hourly.at((t0 + timedelta(hours=h)).timestamp())
-            a = assess(w, r, s, load_lb)
+            smp = hourly.at((t0 + timedelta(hours=h)).timestamp())
+            w = smp.wind(use_gusts)
+            a = assess(w, smp.rain_in_hr, smp.snow_in_hr, load_lb)
             wind.append(round(w, 1))
-            rain.append(round(r, 3))
-            snow.append(round(s, 3))
+            rain.append(round(smp.rain_in_hr, 3))
+            snow.append(round(smp.snow_in_hr, 3))
             level.append(int(a.level))
         out.append({"lat": round(lat, 4), "lon": round(lon, 4), "wind_mph": wind, "rain_in_hr": rain, "snow_in_hr": snow, "level": level})
     return {
