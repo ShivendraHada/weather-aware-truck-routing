@@ -46,8 +46,12 @@ export default function MapView({ plan, selectedId, onSelect, origin, destinatio
 
   useEffect(() => {
     const m = L.map(el.current!, { preferCanvas: true, zoomControl: true }).setView([39.5, -98.35], 4);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: '&copy; OpenStreetMap contributors',
+    // openstreetmap.org tiles block shared hosting domains, so default to Esri's keyless street tiles.
+    // Override with VITE_TILE_URL / VITE_TILE_ATTRIBUTION at build time (e.g. a MapTiler or Stadia key).
+    const tileUrl =
+      import.meta.env.VITE_TILE_URL ?? "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
+    L.tileLayer(tileUrl, {
+      attribution: import.meta.env.VITE_TILE_ATTRIBUTION ?? "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, OpenStreetMap contributors",
       maxZoom: 18,
     }).addTo(m);
     map.current = m;

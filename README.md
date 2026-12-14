@@ -6,7 +6,7 @@ wind/rain/snow + load rules, and recommends the safest route. A map shows every 
 checkpoint, ETA and risk level, plus a weather-risk heatmap with a 0-48 h forecast slider.
 
 All third-party APIs are keyless: **OSRM** (routing), **Open-Meteo** (hourly forecast),
-**Photon/OSM** (place search), OpenStreetMap tiles.
+**Photon/OSM** (place search), Esri street map tiles (override via `VITE_TILE_URL`).
 
 ## Run locally
 
