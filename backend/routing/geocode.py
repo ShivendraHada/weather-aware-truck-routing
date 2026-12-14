@@ -78,10 +78,58 @@ def _photon(query: str, limit: int) -> list[dict]:
     return results
 
 
+US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado",
+    "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho",
+    "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana",
+    "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey",
+    "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota",
+    "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
+}
+_STATE_NAMES = {v.lower(): v for v in US_STATES.values()}
+
+
+def split_place_and_state(query: str) -> tuple[str, str | None]:
+    """'Newark, NJ' / 'Newark NJ' / 'Newark, New Jersey' -> ('Newark', 'New Jersey')."""
+    head, sep, tail = query.partition(",")
+    if sep:
+        state = _as_state(tail.strip().rstrip("."))
+        return (head.strip(), state) if state else (head.strip(), None)
+    tokens = query.split()
+    for n in (1, 2):  # trailing abbreviation or two-word state name
+        if len(tokens) > n:
+            state = _as_state(" ".join(tokens[-n:]))
+            if state:
+                return " ".join(tokens[:-n]), state
+    return query, None
+
+
+def _as_state(text: str) -> str | None:
+    return US_STATES.get(text.upper()) or _STATE_NAMES.get(text.lower())
+
+
 def _open_meteo(query: str, limit: int) -> list[dict]:
-    data = _get(settings.OPEN_METEO_GEOCODING_URL, {"name": query, "count": limit, "language": "en", "format": "json"})
-    results = []
-    for r in data.get("results", []):
-        label = ", ".join(dict.fromkeys(filter(None, [r.get("name"), r.get("admin1"), r.get("country")])))
-        results.append({"label": label, "lat": round(r["latitude"], 6), "lon": round(r["longitude"], 6)})
-    return results
+    """Open-Meteo geocoder: US matches first (this is a US trucking tool), then the rest of the world."""
+    name, state = split_place_and_state(query)
+
+    def search(country: str | None) -> list[dict]:
+        params = {"name": name, "count": 10, "language": "en", "format": "json"}
+        if country:
+            params["countryCode"] = country
+        out = []
+        for r in _get(settings.OPEN_METEO_GEOCODING_URL, params).get("results", []):
+            label = ", ".join(dict.fromkeys(filter(None, [r.get("name"), r.get("admin1"), r.get("country")])))
+            out.append({"label": label, "lat": round(r["latitude"], 6), "lon": round(r["longitude"], 6), "_admin1": r.get("admin1")})
+        return out
+
+    us = search("US")
+    if state:
+        us = [r for r in us if r["_admin1"] == state] + [r for r in us if r["_admin1"] != state]
+    results = us[:limit]
+    if len(results) < limit:
+        seen = {(r["lat"], r["lon"]) for r in results}
+        results += [r for r in search(None) if (r["lat"], r["lon"]) not in seen][: limit - len(results)]
+    return [{k: v for k, v in r.items() if k != "_admin1"} for r in results]

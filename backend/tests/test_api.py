@@ -239,3 +239,52 @@ def test_unknown_api_path_is_404_not_the_spa(client, settings, tmp_path):
     (tmp_path / "index.html").write_text("<html>app</html>")
     settings.FRONTEND_DIST = tmp_path
     assert client.get("/api/does-not-exist/").status_code == 404
+
+
+# --------------------------------------------------------------------------- Open-Meteo fallback ranking
+
+
+def om(name, admin1, cc, lat, lon):
+    return {"name": name, "admin1": admin1, "country": "United States" if cc == "US" else "Elsewhere", "country_code": cc, "latitude": lat, "longitude": lon}
+
+
+@pytest.mark.parametrize("query,expected_state", [("Newark NJ", "New Jersey"), ("Newark, NJ", "New Jersey"), ("newark, new jersey", "New Jersey"), ("Newark", None)])
+def test_split_place_and_state(query, expected_state):
+    from routing.geocode import split_place_and_state
+
+    name, state = split_place_and_state(query)
+    assert name.lower() == "newark" and state == expected_state
+
+
+def test_split_handles_two_word_states_and_cities():
+    from routing.geocode import split_place_and_state
+
+    assert split_place_and_state("Salt Lake City UT") == ("Salt Lake City", "Utah")
+    assert split_place_and_state("Charlotte North Carolina") == ("Charlotte", "North Carolina")
+    assert split_place_and_state("Salt Lake City") == ("Salt Lake City", None)
+
+
+@responses.activate
+def test_fallback_prefers_us_and_requested_state(client):
+    def cb(request):
+        if "countryCode=US" in request.url:
+            return (200, {}, json.dumps({"results": [om("Newark", "Delaware", "US", 39.6, -75.7), om("Newark", "New Jersey", "US", 40.73, -74.17)]}))
+        return (200, {}, json.dumps({"results": [om("Newark", "England", "GB", 53.08, -0.8)]}))
+
+    responses.add(responses.GET, settings.PHOTON_URL, status=403)
+    responses.add_callback(responses.GET, settings.OPEN_METEO_GEOCODING_URL, callback=cb)
+    results = client.get("/api/geocode/", {"q": "Newark NJ"}).json()["results"]
+    assert [r["label"] for r in results] == [
+        "Newark, New Jersey, United States",
+        "Newark, Delaware, United States",
+        "Newark, England, Elsewhere",
+    ]
+    assert all(set(r) == {"label", "lat", "lon"} for r in results)  # internal helper field never leaks
+
+
+@responses.activate
+def test_fallback_does_not_duplicate_us_hits_in_global_results(client):
+    hit = om("Houston", "Texas", "US", 29.76, -95.37)
+    responses.add(responses.GET, settings.PHOTON_URL, status=500)
+    responses.add(responses.GET, settings.OPEN_METEO_GEOCODING_URL, json={"results": [hit]})
+    assert len(client.get("/api/geocode/", {"q": "Houston"}).json()["results"]) == 1

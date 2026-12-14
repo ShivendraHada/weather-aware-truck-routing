@@ -15,7 +15,7 @@ All third-party APIs are keyless: **OSRM** (routing), **Open-Meteo** (hourly for
 cd backend && python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 DJANGO_DEBUG=1 python manage.py runserver        # pick another port if 8000 is taken
-pytest                                            # 133 tests, no network needed
+pytest                                            # 140 tests, no network needed
 
 # frontend (http://localhost:5173, proxies /api to :8000; edit vite.config.ts if you changed the port)
 cd frontend && npm install && npm run dev
@@ -63,7 +63,7 @@ Env: `DJANGO_SECRET_KEY` (required), `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTE
 
 ## Testing
 
-`backend/tests` (133 tests) never touch the network: OSRM and Open-Meteo are mocked, and `conftest.py` builds synthetic roads
+`backend/tests` (140 tests) never touch the network: OSRM and Open-Meteo are mocked, and `conftest.py` builds synthetic roads
 and forced storms. They cover the risk thresholds and load rules at every boundary, ETA-based sampling (the same storm hits
 a fast truck but not a slow one), recommendation order (No Travel > Severe > High > average risk > time) including cases
 where the fastest route loses, HOS, gusts, route generation and the via-waypoint fallback, provider retry/caching/error
