@@ -72,7 +72,12 @@ CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"
 
 # --- Upstream providers (all keyless public endpoints by default).
 OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "https://router.project-osrm.org")
-OPEN_METEO_URL = os.environ.get("OPEN_METEO_URL", "https://api.open-meteo.com/v1/forecast")
+# Optional paid key (removes the shared free-tier limits): set OPEN_METEO_API_KEY and the commercial host is used.
+OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
+OPEN_METEO_URL = os.environ.get(
+    "OPEN_METEO_URL",
+    "https://customer-api.open-meteo.com/v1/forecast" if OPEN_METEO_API_KEY else "https://api.open-meteo.com/v1/forecast",
+)
 OPEN_METEO_GEOCODING_URL = os.environ.get("OPEN_METEO_GEOCODING_URL", "https://geocoding-api.open-meteo.com/v1/search")
 PHOTON_URL = os.environ.get("PHOTON_URL", "https://photon.komoot.io/api/")
 UPSTREAM_USER_AGENT = "WeatherAwareTruckRouting/1.0"

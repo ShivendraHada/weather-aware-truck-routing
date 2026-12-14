@@ -94,6 +94,10 @@ describe("HeatControls", () => {
     expect(onHour).toHaveBeenCalledWith(30);
     expect(screen.getByText(/\+5h/)).toBeTruthy();
   });
+  it("says what to do when idle instead of claiming to load", () => {
+    render(<HeatControls heat={null} loading={false} hour={0} onHour={() => {}} show onShow={() => {}} error="" />);
+    expect(screen.getByText("Run a trip to load the forecast")).toBeTruthy();
+  });
   it("shows an error instead of the slider when the heatmap fails", () => {
     render(<HeatControls heat={null} loading={false} hour={0} onHour={() => {}} show onShow={() => {}} error="Weather service unavailable" />);
     expect(screen.getByText("Weather service unavailable")).toBeTruthy();

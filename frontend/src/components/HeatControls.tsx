@@ -36,7 +36,7 @@ export default function HeatControls({ heat, loading, error, hour, onHour, show,
           <button type="button" disabled={!heat} onClick={() => setPlaying((p) => !p)} aria-label={playing ? "Pause" : "Play"}>{playing ? "❚❚" : "▶"}</button>
           <input type="range" min={0} max={max} value={hour} disabled={!heat} onChange={(e) => onHour(Number(e.target.value))} aria-label="Forecast hour" />
           <span className="when">
-            {loading || !when ? "Loading forecast…" : `+${hour}h · ${when.toLocaleString([], { weekday: "short", hour: "numeric", month: "short", day: "numeric" })}`}
+            {!heat ? (loading ? "Loading forecast…" : "Run a trip to load the forecast") : !when ? "" : `+${hour}h · ${when.toLocaleString([], { weekday: "short", hour: "numeric", month: "short", day: "numeric" })}`}
           </span>
         </div>
       )}

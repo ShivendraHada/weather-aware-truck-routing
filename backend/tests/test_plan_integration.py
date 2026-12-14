@@ -257,3 +257,9 @@ def test_heatmap_points_cover_the_corridor_laterally(install, three_routes):
     lats = [p[0] for p in pts]
     assert min(lats) < 39.0 - 0.05 and max(lats) > 41.0 + 0.05  # extends beyond the outermost routes
     assert len(set(round(p[0] / 0.05) * 1000 + round(p[1] / 0.05) for p in pts)) == len(pts)  # deduplicated
+
+
+def test_heatmap_point_cap_holds_even_for_very_long_corridors(install):
+    long_routes = [straight_route(40.0 + i, -120.0, 2400) for i in range(3)]
+    pts, spacing = planner.heatmap_sample_points(long_routes)
+    assert len(pts) <= planner.MAX_HEATMAP_POINTS and spacing >= 12

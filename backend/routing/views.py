@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from . import geocode, planner
 from .osrm import NoRouteError, RoutingError
 from .serializers import TripRequestSerializer
-from .weather import WeatherError
+from .weather import RateLimitedError, WeatherError
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,8 @@ def _run(request, fn):
         return _error(str(exc), 422)
     except RoutingError as exc:
         return _error(str(exc), 502)
+    except RateLimitedError as exc:
+        return _error(str(exc), 503)
     except WeatherError as exc:
         return _error(str(exc), 502)
 

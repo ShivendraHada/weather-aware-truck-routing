@@ -15,7 +15,7 @@ from .weather import HourlySeries, fetch_series, point_key
 ALLOWED_INTERVALS = (10, 25, 50)
 MAX_CHECKPOINTS_PER_ROUTE = 260  # lets 10-mile spacing work up to ~2,600-mile trips
 HEATMAP_HOURS = 48  # slider covers 0..48 inclusive
-MAX_HEATMAP_POINTS = 300
+MAX_HEATMAP_POINTS = 180  # keeps plan + heatmap well under the free provider quota
 ROUTE_COLORS = ("#2563eb", "#9333ea", "#0d9488")
 
 
@@ -325,11 +325,18 @@ def plan_trip(
 
 
 def heatmap_sample_points(routes: list[RouteGeometry]) -> tuple[list[LatLon], float]:
-    """Points spread along and across the corridor of all candidate routes."""
+    """Points spread along and across the corridor of all candidate routes (at most MAX_HEATMAP_POINTS)."""
     total_mi = sum(r.distance_mi for r in routes)
     spacing = min(max(total_mi * 3 / MAX_HEATMAP_POINTS, 12.0), 80.0)
-    lateral = min(max(spacing * 0.6, 8.0), 25.0)
+    while True:
+        points = _corridor_points(routes, spacing)
+        if len(points) <= MAX_HEATMAP_POINTS or spacing >= 400:
+            return points, spacing
+        spacing *= 1.1  # rounding/endpoints pushed us over the cap: thin out and retry
 
+
+def _corridor_points(routes: list[RouteGeometry], spacing: float) -> list[LatLon]:
+    lateral = min(max(spacing * 0.6, 8.0), 25.0)
     cells: dict[tuple[int, int], LatLon] = {}
     for route in routes:
         n = max(1, round(route.distance_mi / spacing))
@@ -340,7 +347,7 @@ def heatmap_sample_points(routes: list[RouteGeometry]) -> tuple[list[LatLon], fl
             for offset_mi, side in ((0.0, 0), (lateral, 90), (lateral, -90)):
                 p = center if side == 0 else offset_point(center, heading + side, offset_mi * METERS_PER_MILE)
                 cells.setdefault((round(p[0] / 0.05), round(p[1] / 0.05)), p)
-    return list(cells.values()), spacing
+    return list(cells.values())
 
 
 def heatmap(origin: LatLon, dest: LatLon, departure: datetime, load_lb: float, hos: bool = False, use_gusts: bool = False) -> dict:

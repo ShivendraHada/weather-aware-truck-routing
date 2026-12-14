@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from routing import planner
 from routing.osrm import NoRouteError, RoutingError
-from routing.weather import WeatherError
+from routing.weather import RateLimitedError, WeatherError
 from tests.conftest import DEPARTURE, storm_band
 
 PLACE_A = {"lat": 41.8781, "lon": -87.6298, "label": "Chicago"}
@@ -142,7 +142,7 @@ def test_get_not_allowed_on_plan(client):
 
 @pytest.mark.parametrize(
     "exc,status",
-    [(NoRouteError("No drivable route exists between those locations."), 422), (RoutingError("Routing service error"), 502), (WeatherError("Weather service unavailable"), 502)],
+    [(NoRouteError("No drivable route exists between those locations."), 422), (RoutingError("Routing service error"), 502), (WeatherError("Weather service unavailable"), 502), (RateLimitedError("slow down"), 503)],
 )
 def test_upstream_errors_map_to_clean_json(client, monkeypatch, exc, status):
     def boom(*a, **k):

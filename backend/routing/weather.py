@@ -26,7 +26,9 @@ logger = logging.getLogger(__name__)
 MM_PER_INCH = 25.4
 CM_PER_INCH = 2.54
 BATCH_SIZE = 100
-FORECAST_CACHE_SECONDS = 20 * 60
+FORECAST_CACHE_SECONDS = 30 * 60
+# Waits between attempts (seconds). Total ~32 s: long enough to outlast a per-minute quota window.
+RETRY_DELAYS = (2, 5, 10, 15)
 MAX_FORECAST_DAYS_AHEAD = 15  # Open-Meteo serves today + 15 days
 MAX_PAST_DAYS = 2
 
@@ -37,8 +39,16 @@ class WeatherError(Exception):
     """Weather provider unavailable or returned unusable data."""
 
 
+class RateLimitedError(WeatherError):
+    """Provider kept answering HTTP 429 after retries (shared free-tier quota exhausted)."""
+
+
+GRID_DEG = 0.05  # ~3.5 mi; finer than the forecast models' own grid (0.025-0.1 deg), so no real accuracy is lost
+
+
 def point_key(lat: float, lon: float) -> PointKey:
-    return (round(lat, 2), round(lon, 2))
+    """Snap to a 0.05 deg grid so near-identical points share one request and one cache entry."""
+    return (round(round(lat / GRID_DEG) * GRID_DEG, 2), round(round(lon / GRID_DEG) * GRID_DEG, 2))
 
 
 class Sample(NamedTuple):
@@ -114,8 +124,10 @@ def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list
         "start_date": start_date,
         "end_date": end_date,
     }
-    last_err = "unknown error"
-    for attempt in range(4):
+    if settings.OPEN_METEO_API_KEY:
+        params["apikey"] = settings.OPEN_METEO_API_KEY
+    last_err, last_status = "unknown error", 0
+    for attempt in range(len(RETRY_DELAYS) + 1):
         try:
             resp = requests.get(
                 settings.OPEN_METEO_URL,
@@ -132,14 +144,20 @@ def _request_batch(keys: list[PointKey], start_date: str, end_date: str) -> list
                 if len(items) != len(keys):
                     raise WeatherError("Weather provider returned an unexpected number of locations.")
                 return [_parse_location(item) for item in items]
-            last_err = f"HTTP {resp.status_code}"
+            last_err, last_status = f"HTTP {resp.status_code}", resp.status_code
             if resp.status_code not in (429, 500, 502, 503, 504):
                 try:
                     last_err += f": {resp.json().get('reason', '')}"
                 except ValueError:
                     pass
                 break
-        time.sleep(0.8 * (2**attempt))
+        if attempt < len(RETRY_DELAYS):
+            time.sleep(RETRY_DELAYS[attempt])
+    if last_status == 429:
+        raise RateLimitedError(
+            "The weather provider is rate-limiting this server right now. "
+            "Wait a minute and try again, or choose a larger checkpoint spacing."
+        )
     raise WeatherError(f"Weather service unavailable ({last_err}).")
 
 
@@ -181,7 +199,7 @@ def fetch_series(
 
     batches = [missing[i : i + BATCH_SIZE] for i in range(0, len(missing), BATCH_SIZE)]
     if batches:
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             for batch, series_list in zip(batches, pool.map(lambda b: _request_batch(b, start_date, end_date), batches)):
                 for key, series in zip(batch, series_list):
                     result[key] = series

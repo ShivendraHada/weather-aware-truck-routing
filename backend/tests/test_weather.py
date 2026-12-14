@@ -68,8 +68,9 @@ def test_sample_wind_basis():
     assert smp.wind(True) == 48
 
 
-def test_point_key_rounding_shares_nearby_points():
-    assert point_key(40.1234, -100.9876) == point_key(40.1249, -100.9851) == (40.12, -100.99)
+def test_point_key_snaps_to_a_0_05_degree_grid():
+    assert point_key(40.1234, -100.9876) == point_key(40.1049, -101.0149) == (40.1, -101.0)
+    assert point_key(40.1234, -100.9876) != point_key(40.1334, -100.9876)  # next cell over
 
 
 def test_forecast_window_validation():
@@ -143,7 +144,25 @@ def test_gives_up_after_repeated_server_errors(monkeypatch):
     responses.add(responses.GET, settings.OPEN_METEO_URL, status=503)
     with pytest.raises(WeatherError, match="503"):
         fetch_series([(40.0, -100.0)], START, START + timedelta(hours=5))
-    assert len(responses.calls) == 4
+    assert len(responses.calls) == len(weather.RETRY_DELAYS) + 1
+
+
+@responses.activate
+def test_persistent_429_raises_rate_limited_with_helpful_message(monkeypatch):
+    slept = []
+    monkeypatch.setattr(weather.time, "sleep", slept.append)
+    responses.add(responses.GET, settings.OPEN_METEO_URL, status=429, json={"reason": "Minutely API request limit exceeded"})
+    with pytest.raises(weather.RateLimitedError, match="rate-limiting"):
+        fetch_series([(40.0, -100.0)], START, START + timedelta(hours=5))
+    assert slept == list(weather.RETRY_DELAYS)  # waited out a full quota window before giving up
+
+
+@responses.activate
+def test_api_key_is_sent_when_configured(settings):
+    settings.OPEN_METEO_API_KEY = "secret"
+    mock_provider()
+    fetch_series([(40.0, -100.0)], START, START + timedelta(hours=5))
+    assert "apikey=secret" in responses.calls[0].request.url
 
 
 @responses.activate
