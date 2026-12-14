@@ -15,7 +15,7 @@ All third-party APIs are keyless: **OSRM** (routing), **Open-Meteo** (hourly for
 cd backend && python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 DJANGO_DEBUG=1 python manage.py runserver        # pick another port if 8000 is taken
-pytest                                            # 144 tests, no network needed
+pytest                                            # 160 tests, no network needed
 
 # frontend (http://localhost:5173, proxies /api to :8000; edit vite.config.ts if you changed the port)
 cd frontend && npm install && npm run dev
@@ -30,6 +30,10 @@ it serves `frontend/dist` itself. Or `docker build -t wtr . && docker run -p 800
 `render.yaml` + `Dockerfile` deploy the whole app as one web service (Render, Fly, Railway...).
 Env: `DJANGO_SECRET_KEY` (required), `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, optional
 `OSRM_BASE_URL`, `OPEN_METEO_URL`, `PHOTON_URL`, and `OPEN_METEO_API_KEY`.
+
+**Weather providers.** `WEATHER_PROVIDER=auto` (default) uses Open-Meteo and, when it throttles the host (shared hosting IPs often
+get HTTP 429), switches automatically to **MET Norway** for 5 minutes (also keyless; one request per point, rain/snow split derived from
+temperature and symbol, 10:1 snow ratio). Force one with `WEATHER_PROVIDER=open-meteo|met`. The response says which was used (`weather_source`).
 
 **Weather quota.** The free Open-Meteo tier is limited per IP (600/min, 5,000/h) and hosting platforms share outbound IPs, so the
 server snaps locations to a 0.05 deg grid, caches forecasts 30 min, retries 429s for ~30 s and then returns a clear HTTP 503.
@@ -67,7 +71,7 @@ For reliable demos set `OPEN_METEO_API_KEY` (paid plan); the server then switche
 
 ## Testing
 
-`backend/tests` (144 tests) never touch the network: OSRM and Open-Meteo are mocked, and `conftest.py` builds synthetic roads
+`backend/tests` (160 tests) never touch the network: OSRM and Open-Meteo are mocked, and `conftest.py` builds synthetic roads
 and forced storms. They cover the risk thresholds and load rules at every boundary, ETA-based sampling (the same storm hits
 a fast truck but not a slow one), recommendation order (No Travel > Severe > High > average risk > time) including cases
 where the fastest route loses, HOS, gusts, route generation and the via-waypoint fallback, provider retry/caching/error

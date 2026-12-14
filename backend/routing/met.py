@@ -94,5 +94,5 @@ def fetch_point(key: tuple[float, float], start_ts: int, hours: int):
 
 
 def fetch_many(keys: list[tuple[float, float]], start_ts: int, hours: int) -> list:
-    with ThreadPoolExecutor(max_workers=16  # MET allows 20 req/s) as pool:
+    with ThreadPoolExecutor(max_workers=16) as pool:  # MET allows 20 req/s
         return list(pool.map(lambda k: fetch_point(k, start_ts, hours), keys))
